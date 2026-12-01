@@ -23,8 +23,10 @@ const FOLDERS: Record<string, Record<string, string>> = {
 }
 const entry = (name: string, kind: 'file' | 'dir') => ({ name, kind, size: 0, mtimeMs: 0, isLink: false })
 
-const fakePets = (on: On) => {
-  on('env.get', () => ({ value: HOME }))
+// `files` stands in for other files the plugin reads, by full path.
+// `os` is what the OS variable holds: Windows_NT on Windows, nothing elsewhere.
+const fakePets = (on: On, files: Map<string, string> = new Map(), os?: string) => {
+  on('env.get', (_, e) => ({ value: e.name === 'OS' ? os : HOME }))
   on('fs.list', (_, e) => {
     if (e.path === MY_PETS) {
       return { value: [entry('robo', 'dir')] }
@@ -36,6 +38,10 @@ const fakePets = (on: On) => {
     return { value: Object.keys(files).map(name => entry(name, 'file')) }
   })
   on('fs.read', (_, e) => {
+    const other = files.get(e.path)
+    if (other !== undefined) {
+      return { value: other }
+    }
     const parts = e.path.split('/')
     const name = parts.pop() ?? ''
     const folder = parts.pop() ?? ''
@@ -228,4 +234,165 @@ test('the pane opens at session start, /pet toggles it, and /pet <id> switches p
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Svg' }))?.props.alt).toBe('Robo, reporting for duty')
   await ui.unmount()
+})
+
+test('/pet float builds and opens the floating pet and sends it the pet; /pet float again lands it', async ($, on) => {
+  const clock = mock.clock(on)
+  fakePets(on)
+  const stored = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
+  const open = new Set<string>()
+  on('ui.open', (_, e) => {
+    open.add(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', (_, e) => {
+    open.delete(e.id)
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'session-1' }))
+  // macOS's own file is there.
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0, kind: 'file', isLink: false } as never }))
+  // The build says it built, `open` opens, and the floating pet answers.
+  const ran: string[][] = []
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    return { value: { exitCode: 0, stdout: e.argv[0] === '/bin/sh' ? 'built\n' : '', stderr: '' } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const sent: { path: string; socket?: string; body?: string }[] = []
+  on('http.fetch', (_, e) => {
+    sent.push({ path: new URL(e.url).pathname, socket: e.init?.socketPath, body: e.init?.body })
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(open.has('desk-pet')).toBe(true)
+
+  const floating = $.command.run(typedPet('float'))
+  await clock.advance(SETTLED_MS)
+  expect((await floating).text).toContain('V2 Ninja is floating on top of your apps')
+  expect(ran.map(argv => argv[0])).toEqual(['/bin/sh', '/usr/bin/open'])
+  expect(ran[1]).toEqual(['/usr/bin/open', '-g', `${HOME}/.claude/desk-pets/Desk Pets.app`])
+  expect(open.has('desk-pet')).toBe(false)
+  expect(stored.get('isFloating')).toBe(true)
+
+  // Every change of mood reaches the floating pet, drawn as for the pane.
+  sent.length = 0
+  await $.turn.complete(DONE_TURN)
+  await clock.settle()
+  const state = sent.find(message => message.path === '/state')
+  expect(state?.socket).toBe(`${HOME}/.claude/desk-pets/overlay.sock`)
+  const view = JSON.parse(state?.body ?? '{}')
+  expect(view).toMatchObject({ session: 'session-1', name: 'V2 Ninja', line: 'Done!', helpers: [] })
+  expect(view.svg).toContain('<svg')
+  expect(view.idleSvg).toContain('<svg')
+
+  const landed = await $.command.run(typedPet('float'))
+  expect(landed.text).toContain('back in its pane')
+  expect(sent.at(-1)?.path).toBe('/quit')
+  expect(open.has('desk-pet')).toBe(true)
+  expect(stored.get('isFloating')).toBe(false)
+})
+
+test('a floating pet quit from its own menu goes back to its pane', async ($, on) => {
+  const clock = mock.clock(on)
+  // The floating pet left a note that it was quit from its menu.
+  const stopped = `${HOME}/.claude/desk-pets/stopped`
+  const files = new Map([[stopped, '1']])
+  fakePets(on, files)
+  const stored = new Map<string, unknown>([['isFloating', true]])
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
+  const open = new Set<string>()
+  on('ui.open', (_, e) => {
+    open.add(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'session-1' }))
+  // macOS's own file is there.
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0, kind: 'file', isLink: false } as never }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'current\n', stderr: '' } }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(stored.get('isFloating')).toBe(false)
+  expect(open.has('desk-pet')).toBe(true)
+  expect(files.get(stopped)).toBe('')
+})
+
+test('on Windows the pet floats through the Windows app, which gets the pet\'s pictures once', async ($, on) => {
+  const clock = mock.clock(on)
+  const files = new Map([[`${HOME}/.claude/desk-pets/overlay.json`, '{"port":51234,"token":"secret"}']])
+  fakePets(on, files, 'Windows_NT')
+  const stored = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.id', () => ({ value: 'session-1' }))
+  const ran: string[][] = []
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    return { value: { exitCode: 0, stdout: 'built\r\n', stderr: '' } }
+  })
+  // The app has no pets until one is sent.
+  const pets = new Set<string>()
+  const sent: { url: string; token?: string; body: Record<string, unknown> }[] = []
+  on('http.fetch', (_, e) => {
+    const body = JSON.parse(e.init?.body ?? '{}')
+    sent.push({ url: e.url, token: e.init?.headers?.['x-desk-pets-token'], body })
+    const path = new URL(e.url).pathname
+    if (path === '/pet') {
+      pets.add(body.key)
+    }
+    const status = path === '/state' && !pets.has(body.pet) ? 409 : 204
+    return { value: { status, ok: status < 300, headers: {}, text: '' } }
+  })
+
+  const floating = $.command.run(typedPet('float'))
+  await clock.advance(SETTLED_MS)
+  expect((await floating).text).toContain('is floating on top of your apps')
+  expect(ran).toHaveLength(1)
+  expect(ran[0]?.[0]).toBe('powershell.exe')
+  expect(ran[0]).toContain('-Start')
+  expect(ran[0]).toContain(`${HOME}/.claude/desk-pets/DeskPets`)
+
+  // The first state is refused, the pet's pictures go over, and the state again.
+  const paths = sent.map(message => new URL(message.url).pathname)
+  expect(paths.slice(paths.indexOf('/state'))).toEqual(['/state', '/pet', '/state'])
+  expect(sent.every(message => message.url.startsWith('http://127.0.0.1:51234/'))).toBe(true)
+  expect(sent.every(message => message.token === 'secret')).toBe(true)
+  const pet = sent.find(message => message.url.endsWith('/pet'))?.body
+  expect(pet).toMatchObject({ name: 'V2 Ninja', still: 'U1RJTEw=' })
+
+  // Later changes send only what the pet is doing, no pictures.
+  sent.length = 0
+  await $.turn.complete(DONE_TURN)
+  await clock.settle()
+  expect(sent.map(message => new URL(message.url).pathname)).toEqual(['/state'])
+  expect(sent[0]?.body).toMatchObject({ anim: 'jumping', line: 'Done!', part: 0 })
+  expect(sent[0]?.body.svg).toBeUndefined()
 })

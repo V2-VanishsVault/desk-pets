@@ -1,0 +1,47 @@
+# Builds the Windows floating pet with the compiler Windows comes with, starts
+# it, and talks to it the way the plugin does (overlay/windows/smoke-test.ps1).
+# What it drew is kept as the run's "windows-pet" artifact.
+name: Windows floating pet
+
+on:
+  pull_request:
+    paths:
+      - overlay/windows/**
+      - hooks/floating.ts
+      - .github/workflows/windows-overlay.yml
+  push:
+    branches: [main]
+    paths:
+      - overlay/windows/**
+      - hooks/floating.ts
+      - .github/workflows/windows-overlay.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-overlay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, start and drive the floating pet
+        shell: pwsh
+        run: ./overlay/windows/smoke-test.ps1 -Artifacts "$env:RUNNER_TEMP/windows-pet"
+
+      - name: Keep what it drew
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-pet
+          path: ${{ runner.temp }}/windows-pet
+          if-no-files-found: ignore
+          retention-days: 14

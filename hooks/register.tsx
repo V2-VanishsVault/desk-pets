@@ -3,6 +3,8 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Anim, Clone, Mood } from '../types'
 import { cloneSvg, petSvg } from './drawing'
+import { isOk, placesOf, show, startFloating, takeQuitFromMenu, tell } from './floating'
+import type { FloatView, Places } from './floating'
 import { clipOf, DEFAULT_PET, FRAME_MS, FRAME_WIDTH, listPets, loadPet, REACTIONS } from './pets'
 import type { Pet } from './pets'
 
@@ -23,6 +25,9 @@ const petId = atom({ plugin: 'desk-pets', key: 'pet' } as const, DEFAULT_PET)
 const PANE = { id: 'desk-pet', title: 'Desk pet' } as const
 const CLOSED_KEY = 'isPaneClosed'
 const PET_KEY = 'pet'
+// `/pet float` moves the pet out of the pane, on top of every app
+// (floating.ts); remembered across sessions under FLOAT_KEY.
+const FLOAT_KEY = 'isFloating'
 
 // How long a passing mood shows before the pet settles again.
 const WELCOME_MS = 4_000
@@ -40,6 +45,14 @@ const TASK_LENGTH = 22
 
 // Each pet is read once per load of the module, and again when /pet picks it.
 const loaded = new Map<string, Promise<Pet>>()
+
+// Whether this session sends the pet to the floating pet, and what tells its
+// sends apart from other sessions' and puts them in order. Set at session start.
+let isFloating = false
+let sessionId = ''
+let firstSend = 0
+let sends = 0
+const MS_TO_SENDS = 1_000
 
 const readPet = async ($: EngineInterface, id: string): Promise<Pet> => {
   const folder = (await listPets($)).find(pet => pet.id === id)
@@ -153,13 +166,124 @@ const playPieces = async ($: EngineInterface, stamp: number) => {
     await update($, mood, current =>
       current.stamp === stamp ? { ...current, part: (current.part + 1) % pieces.length } : current,
     )
+    await quietly(async () => publish($))
     await playPieces($, stamp)
   })
+}
+
+// Puts the pet back in its pane, for good, when it stops floating.
+const land = async ($: EngineInterface) => {
+  isFloating = false
+  await $.store.set(FLOAT_KEY, false)
+  await $.store.set(CLOSED_KEY, false)
+  void $.ui.open(PANE)
+}
+
+// Where the floating pet lives here, or none on a machine it doesn't run on.
+const placesHere = async ($: EngineInterface): Promise<Places | undefined> => {
+  const places = await placesOf($)
+  return typeof places === 'string' ? undefined : places
+}
+
+// Tells a pet's pictures apart from another's, or from the same pet's before it changed.
+const keyOf = (pet: Pet): string =>
+  [pet.id, pet.still.length, ...Object.values(pet.clips).flatMap(pieces => (pieces ?? []).map(piece => piece.webp.length))].join(':')
+
+// A Windows app that can't read the pet's pictures says why, once a session.
+let hasWarned = false
+const UNSUPPORTED = 415
+
+// Sends the pet as it is now to the floating pet, while it floats. When the
+// floating pet is gone for good (quit from its menu, or turned off in another
+// session) the pet goes back to its pane.
+const publish = async ($: EngineInterface) => {
+  const places = isFloating ? await placesHere($) : undefined
+  if (places === undefined) {
+    return
+  }
+  const now = await read($, mood)
+  const team = await read($, clones)
+  const pet = await currentPet($)
+  sends += 1
+  const key = keyOf(pet)
+  // The Mac app shows the pane's own drawing; the Windows app draws the pet itself.
+  const drawn =
+    places.platform === 'mac'
+      ? {
+          svg: petSvg(pet, now.anim, now.part),
+          idleSvg: petSvg(pet, 'idle'),
+          ...(team.length === 0 ? {} : { helperSvg: cloneSvg(pet) }),
+        }
+      : {}
+  const view: FloatView = {
+    session: sessionId,
+    seq: firstSend + sends,
+    name: pet.name,
+    line: now.line,
+    anim: now.anim,
+    part: now.part,
+    pet: key,
+    helpers: team.map(clone => clone.task),
+    ...drawn,
+  }
+  const upload = () => ({ key, name: pet.name, still: pet.still, hands: pet.hands, clips: pet.clips })
+  const shown = await show($, places, view, upload)
+  if (isOk(shown)) {
+    return
+  }
+  if (shown.status === UNSUPPORTED && !hasWarned) {
+    hasWarned = true
+    $.ui.toast(shown.text)
+  }
+  const isGone = (await takeQuitFromMenu($, places)) || (await $.store.get(FLOAT_KEY)) !== true
+  if (isGone && isFloating) {
+    await land($)
+  }
+}
+
+// Starts the floating pet and moves the pet onto it, or says why it can't.
+const takeOff = async ($: EngineInterface): Promise<string | undefined> => {
+  const places = await placesOf($)
+  if (typeof places === 'string') {
+    return places
+  }
+  const why = await startFloating($, places)
+  if (why !== undefined) {
+    return why
+  }
+  isFloating = true
+  await $.store.set(FLOAT_KEY, true)
+  await $.ui.close({ id: PANE.id })
+  await publish($)
+  return undefined
+}
+
+// `/pet float`: on top of every app, or back in the pane.
+const toggleFloat = async ($: EngineInterface): Promise<string> => {
+  if (isFloating) {
+    const places = await placesHere($)
+    await land($)
+    if (places !== undefined) {
+      await tell($, places, '/quit')
+    }
+    return 'Your pet is back in its pane.'
+  }
+  $.ui.toast('Getting your pet ready to float. The first time takes about half a minute.')
+  const why = await takeOff($)
+  if (why !== undefined) {
+    return `Your pet can't float: ${why}`
+  }
+  const pet = await currentPet($)
+  return (
+    `${pet.emoji} ${pet.name} is floating on top of your apps and follows you from screen to screen. ` +
+    'Drag it anywhere, click it to come back to Claude, right-click it for options. /pet float brings it back here.'
+  )
 }
 
 const setMood = async ($: EngineInterface, next: MoodSpec): Promise<number> => {
   const stamp = await $.clock.now()
   await update($, mood, () => ({ ...next, stamp, part: 0 }))
+  await publish($)
   await playPieces($, stamp)
   return stamp
 }
@@ -195,7 +319,11 @@ const describePets = async ($: EngineInterface): Promise<string> => {
       return `${mark} ${pet.emoji} ${folder.id}: ${pet.name} (${notes.join('; ')})`
     }),
   )
-  return [...rows, '', 'Switch with /pet <id>. Make your own with /desk-pets:create-pet.'].join('\n')
+  return [
+    ...rows,
+    '',
+    'Switch with /pet <id>. Float the pet over every app with /pet float. Make your own with /desk-pets:create-pet.',
+  ].join('\n')
 }
 
 export const register: Register = on => {
@@ -203,14 +331,32 @@ export const register: Register = on => {
     const started = await next(e)
     await $.command.register({
       name: 'pet',
-      description: 'Show or hide your desk pet, list pets, or switch to another',
-      argumentHint: '[list | <pet id>]',
+      description: 'Show or hide your desk pet, float it over every app, list pets, or switch to another',
+      argumentHint: '[list | float | <pet id>]',
     })
     const saved = await $.store.get(PET_KEY)
     if (typeof saved === 'string') {
       await update($, petId, () => saved)
     }
-    if ((await $.store.get(CLOSED_KEY)) !== true) {
+    sessionId = await $.session.id().catch(() => 'session')
+    firstSend = (await $.clock.now()) * MS_TO_SENDS
+    sends = 0
+    const places = await placesHere($)
+    const wasQuit = places !== undefined && (await takeQuitFromMenu($, places))
+    if (wasQuit) {
+      await $.store.set(FLOAT_KEY, false)
+      await $.store.set(CLOSED_KEY, false)
+    }
+    if ((await $.store.get(FLOAT_KEY)) === true) {
+      // Floating takes a moment to start; the session doesn't wait for it.
+      void quietly(async () => {
+        const why = await takeOff($)
+        if (why !== undefined) {
+          $.ui.toast(`Your pet can't float: ${why}`)
+          void $.ui.open(PANE)
+        }
+      })
+    } else if ((await $.store.get(CLOSED_KEY)) !== true) {
       void $.ui.open(PANE)
     }
     await flash($, { anim: 'waving', line: 'Ready when you are' }, WELCOME_MS)
@@ -220,6 +366,12 @@ export const register: Register = on => {
   // `/pet` shows or hides the pane, `/pet list` lists the pets, `/pet <id>` switches.
   on('command.run', { command: 'pet' }, async ($, e) => {
     const choice = e.args.trim()
+    if (choice === 'float') {
+      return { text: await toggleFloat($) }
+    }
+    if (choice === '' && isFloating) {
+      return { text: 'Your pet is floating over your apps. /pet float brings it back to its pane.' }
+    }
     if (choice === '') {
       const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE.id)
       await $.store.set(CLOSED_KEY, isOpen)
@@ -240,15 +392,24 @@ export const register: Register = on => {
       return { text: `Couldn't switch: ${pet}. /pet list shows the pets there are.` }
     }
     await $.store.set(PET_KEY, pet.id)
-    await $.store.set(CLOSED_KEY, false)
     await update($, petId, () => pet.id)
-    void $.ui.open(PANE)
+    if (!isFloating) {
+      await $.store.set(CLOSED_KEY, false)
+      void $.ui.open(PANE)
+    }
     await flash($, { anim: 'waving', line: `${pet.name}, reporting for duty` }, WELCOME_MS)
     return { text: `${pet.emoji} ${pet.name} is your desk pet now.` }
   })
 
   on('prompt.submit', async ($, e, next) => {
-    await quietly(async () => setMood($, working(await currentPet($))))
+    await quietly(async () => {
+      // Another session may have set the pet floating since this one started.
+      if (!isFloating && (await $.store.get(FLOAT_KEY)) === true) {
+        isFloating = true
+        await $.ui.close({ id: PANE.id })
+      }
+      await setMood($, working(await currentPet($)))
+    })
     return next(e)
   })
 
@@ -286,6 +447,7 @@ export const register: Register = on => {
       await quietly(async () =>
         update($, clones, list => [...list.filter(clone => clone.id !== agentId), { id: agentId, task }]),
       )
+      await quietly(async () => publish($))
     }
     return spawned
   })
@@ -307,6 +469,7 @@ export const register: Register = on => {
     const { agentId } = e
     if (agentId !== undefined) {
       await update($, clones, list => list.filter(clone => clone.id !== agentId))
+      await quietly(async () => publish($))
       return done
     }
     if (e.isAborted) {
@@ -315,6 +478,15 @@ export const register: Register = on => {
       await flash($, { anim: 'jumping', line: 'Done!' }, SUCCESS_MS)
     }
     return done
+  })
+
+  // The floating pet stops showing a session that ended.
+  on('session.end', async ($, e, next) => {
+    const places = isFloating ? await placesHere($) : undefined
+    if (places !== undefined) {
+      await tell($, places, '/bye', { session: e.sessionId })
+    }
+    return next(e)
   })
 
   // The id is written out (PANE.id) so the matcher reads as a literal.
