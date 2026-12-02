@@ -404,9 +404,14 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     await quietly(async () => {
       // Another session may have set the pet floating since this one started.
+      // Only once the floating pet answers does the pane go: a pet that couldn't
+      // start floating stays in its pane instead of vanishing.
       if (!isFloating && (await $.store.get(FLOAT_KEY)) === true) {
-        isFloating = true
-        await $.ui.close({ id: PANE.id })
+        const places = await placesHere($)
+        if (places !== undefined && isOk(await tell($, places, '/ping'))) {
+          isFloating = true
+          await $.ui.close({ id: PANE.id })
+        }
       }
       await setMood($, working(await currentPet($)))
     })

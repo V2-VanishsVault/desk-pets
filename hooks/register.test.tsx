@@ -396,3 +396,47 @@ test('on Windows the pet floats through the Windows app, which gets the pet\'s p
   expect(sent[0]?.body).toMatchObject({ anim: 'jumping', line: 'Done!', part: 0 })
   expect(sent[0]?.body.svg).toBeUndefined()
 })
+
+test("a pet that can't float stays in its pane, even after the next prompt", async ($, on) => {
+  const clock = mock.clock(on)
+  fakePets(on)
+  const stored = new Map<string, unknown>([['isFloating', true]])
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+    return { value: undefined }
+  })
+  const open = new Set<string>()
+  on('ui.open', (_, e) => {
+    open.add(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', (_, e) => {
+    open.delete(e.id)
+    return { value: undefined }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('command.register', () => ({ value: { command: 'pet' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('fs.stat', () => ({ value: { size: 0, mtimeMs: 0, kind: 'file', isLink: false } as never }))
+  // Floating is on, but the floating pet can't be built here, so nothing answers.
+  on('process.run', () => ({ value: { exitCode: 3, stdout: '', stderr: "Building the floating pet needs Xcode's command line tools." } }))
+  on('http.fetch', () => {
+    throw new Error('no floating pet')
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }) as never)
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(SETTLED_MS)
+  expect(toasts.some(text => text.includes("Your pet can't float"))).toBe(true)
+  expect(open.has('desk-pet')).toBe(true)
+
+  await $.prompt.submit({ text: 'hi' } as never)
+  await clock.settle()
+  expect(open.has('desk-pet')).toBe(true)
+})
