@@ -1,0 +1,45 @@
+# Publishes a GitHub release, and with it a v<version> tag, when a merge to
+# main changes the version in .claude-plugin/plugin.json. Claude Code itself
+# reads only that version, so the release always carries the same number.
+#
+# The notes list the pull requests merged since the last release. Edit them on
+# GitHub afterwards to write them for people who use the plugin.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .claude-plugin/plugin.json
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Release the version in plugin.json
+        run: |
+          version=$(gh api "repos/$GH_REPO/contents/.claude-plugin/plugin.json?ref=$GITHUB_SHA" \
+            -H 'Accept: application/vnd.github.raw' | jq -r '.version // empty')
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::plugin.json has no version of the form 1.2.3 (found \"$version\")."
+            exit 1
+          fi
+          tag="v$version"
+          if gh release view "$tag" > /dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "$tag is already released; nothing to do."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$version" --generate-notes --latest
+          echo "Released $tag at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
