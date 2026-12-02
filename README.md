@@ -156,6 +156,10 @@ Both answer `GET /snapshot`, which saves what the window shows as `snapshot.png`
 
 `overlay/windows/smoke-test.ps1` builds the Windows app with the Windows PowerShell people have, starts it, and drives it the way the plugin does: the token checks, a pet, moods, helpers, a session ending, and quitting. CI runs it on Windows for every pull request that touches the Windows app (`.github/workflows/windows-overlay.yml`) and keeps what the app drew as the run's `windows-pet` artifact.
 
+## Releasing
+
+Claude Code updates people's copies only when `version` in `.claude-plugin/plugin.json` changes. To release, bump it in the pull request. When that merges, `.github/workflows/release.yml` publishes a GitHub release tagged `v<version>` with a list of the pull requests since the last one. Rewrite those notes on GitHub for the people who use the plugin. A merge that leaves the version alone releases nothing.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). The two pets' artwork is covered by the same license.
