@@ -74,7 +74,31 @@ Or turn on auto-update in `/plugin`, under Marketplaces, `vanish-vault`.
 - `/pet` shows or hides the pane. Hiding it is remembered across sessions.
 - `/pet list` lists the pets, which one is showing, and what each is missing.
 - `/pet <id>` switches pets. That choice is remembered too.
+- `/pet float` takes the pet out of the pane and floats it on top of every app (macOS and Windows; see below). `/pet float` again puts it back.
 - `/desk-pets:create-pet` has Claude make a new pet with you (see below).
+
+## Float it over every app
+
+On macOS and Windows, `/pet float` moves the pet out of Claude and onto your desktop, on top of every other app, on every Space or virtual desktop, and over full-screen apps. It still does everything the pane does: works while Claude works, reacts, says what's going on in a speech bubble, and calls in a helper for each subagent.
+
+- It sits in the bottom right corner and follows the pointer to whichever screen you're using.
+- Drag it anywhere. It remembers its spot on each screen.
+- Click it to bring the Claude desktop app to the front.
+- Right-click it to turn off following, change its size (small, medium or large), send it back to the corner, or put it back in its pane.
+- Clicks anywhere else go straight through to the app underneath.
+
+With several Claude sessions open, the pet shows whichever one did something last. When the last session ends, it rests where it is.
+
+The first `/pet float` builds the floating pet, a small app, and keeps it in `~/.claude/desk-pets/`. It's built again only when the plugin updates its source. The pet keeps floating in new sessions until you turn it off.
+
+| | macOS | Windows 10 and 11 |
+| --- | --- | --- |
+| Source | [`overlay/DeskPets.swift`](overlay/DeskPets.swift) | [`overlay/windows/DeskPets.cs`](overlay/windows/DeskPets.cs) |
+| First build | About half a minute, with Xcode's command line tools. If they're missing, the pet says so; install them with `xcode-select --install`. | A few seconds, with the C# compiler and .NET Framework that come with Windows. Nothing to install. |
+| Pictures | Drawn as in the pane. | Drawn by the app from the pet's WebP pictures, which needs Microsoft's Webp Image Extensions. Most Windows installs have it; if one doesn't, the pet says so, and it's free in the Microsoft Store. |
+| How the plugin reaches it | A socket in `~/.claude/desk-pets/` that only your account can open. | `127.0.0.1`, with a secret token the app writes to `%USERPROFILE%\.claude\desk-pets\overlay.json`. Web pages can't reach it. |
+
+Nothing goes over the network.
 
 ## Make your own pet
 
@@ -122,6 +146,15 @@ claude plugin validate .
 ```
 
 The pets' original videos were made on Higgsfield (Seedance 1.5 Pro, 480p, 1:1, no audio). Each clip uses the pet's `start-end.png` as both its start and end image, so it loops back to the still.
+
+## Developing the floating pet
+
+- macOS: `overlay/build.sh "<somewhere>/Desk Pets.app"` builds the app.
+- Windows: `powershell -ExecutionPolicy Bypass -File overlay\windows\build.ps1 -OutDir <somewhere> -Start` builds and starts it.
+
+Both answer `GET /snapshot`, which saves what the window shows as `snapshot.png` in `~/.claude/desk-pets/`, so a test can check the drawing without a screen recording.
+
+`overlay/windows/smoke-test.ps1` builds the Windows app with the Windows PowerShell people have, starts it, and drives it the way the plugin does: the token checks, a pet, moods, helpers, a session ending, and quitting. CI runs it on Windows for every pull request that touches the Windows app (`.github/workflows/windows-overlay.yml`) and keeps what the app drew as the run's `windows-pet` artifact.
 
 ## License
 
