@@ -79,6 +79,8 @@ Or turn on auto-update in `/plugin`, under Marketplaces, `vanish-vault`.
 
 ## Float it over every app
 
+![The pet in the desktop app's pane reading a file and calling in a helper for a subagent, then /pet float moves it onto the desktop: it floats over a code editor, follows the pointer to a second display, calls in a kitten helper, and gets dragged to a new spot](docs/desk-pets-float.gif)
+
 On macOS and Windows, `/pet float` moves the pet out of Claude and onto your desktop, on top of every other app, on every Space or virtual desktop, and over full-screen apps. It still does everything the pane does: works while Claude works, reacts, says what's going on in a speech bubble, and calls in a helper for each subagent.
 
 - It sits in the bottom right corner and follows the pointer to whichever screen you're using.
